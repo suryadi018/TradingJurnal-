@@ -999,6 +999,47 @@ function doPost(e) {
               </div>
             </div>
 
+            <div class="border-t border-slate-800 pt-4 space-y-3">
+              <div>
+                <h2 class="text-base font-semibold text-white">
+                  Server AI untuk GitHub Pages (Opsional)
+                </h2>
+                <p class="text-xs text-slate-400 mt-1">
+                  Jika Anda membuka aplikasi dari GitHub Pages (<code class="text-cyan-300">github.io</code>), masukkan URL backend Render/Cloud Run Anda agar fitur Tanya AI &amp; Saran AI tetap terhubung aman tanpa menaruh API key di browser. Kosongkan bila sudah dibuka langsung dari AI Studio atau Render.
+                </p>
+              </div>
+              <div class="space-y-2">
+                <label for="ai-server-url-input" class="block text-xs font-medium text-slate-300">
+                  URL Server AI (Backend)
+                </label>
+                <input
+                  id="ai-server-url-input"
+                  type="url"
+                  placeholder="https://suryabaffet-id.onrender.com"
+                  class="w-full px-3 py-2.5 text-sm bg-[#090d14] border border-slate-700/70 rounded-lg text-slate-100 placeholder-slate-500 focus:outline-none focus:border-cyan-400 min-h-[44px]"
+                />
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <button
+                  id="save-ai-url-btn"
+                  type="button"
+                  class="px-4 py-2 text-xs font-semibold text-slate-950 bg-cyan-400 hover:bg-cyan-300 rounded-lg transition-colors min-h-[40px]"
+                >
+                  Simpan Server AI
+                </button>
+                <button
+                  id="test-ai-url-btn"
+                  type="button"
+                  class="px-3.5 py-2 text-xs font-medium text-slate-200 bg-[#141d2e] hover:bg-slate-800 border border-slate-700/70 rounded-lg transition-colors min-h-[40px]"
+                >
+                  Uji Koneksi AI
+                </button>
+              </div>
+              <p id="ai-server-status" class="text-xs text-slate-400">
+                Status: Menggunakan server bawaan (same-origin /api/ai/*).
+              </p>
+            </div>
+
             <div class="border-t border-slate-800 pt-4 space-y-2">
               <h2 class="text-base font-semibold text-white">
                 Manajemen Data Lokal
@@ -1420,6 +1461,7 @@ function doPost(e) {
         const STORAGE_KEYS = {
           TRADES: 'suryabaffet_trades_v1',
           SHEETS_URL: 'suryabaffet_sheets_url_v1',
+          AI_SERVER_URL: 'suryabaffet_ai_server_url_v1',
           ACTIVE_VIEW: 'suryabaffet_active_view_v1',
         };
 
@@ -1927,6 +1969,7 @@ function doPost(e) {
         const state = {
           trades: [], // Dimulai KOSONG sesuai spesifikasi (tanpa data contoh)
           sheetsUrl: '',
+          aiServerUrl: '',
           activeView: 'dashboard',
           macroCategory: 'Semua',
           calendarImpact: 'Semua',
@@ -2052,10 +2095,16 @@ function doPost(e) {
           const storedTrades = safeStorage.get(STORAGE_KEYS.TRADES, []);
           state.trades = Array.isArray(storedTrades) ? storedTrades : [];
           state.sheetsUrl = String(safeStorage.get(STORAGE_KEYS.SHEETS_URL, '') || '');
+          state.aiServerUrl = String(safeStorage.get(STORAGE_KEYS.AI_SERVER_URL, '') || '').replace(/\/+$/, '');
           const savedView = safeStorage.get(STORAGE_KEYS.ACTIVE_VIEW, 'dashboard');
           if (['dashboard', 'jurnal', 'makro', 'kalender', 'pengaturan'].includes(savedView)) {
             state.activeView = savedView;
           }
+        }
+
+        function getAiEndpoint(path) {
+          const base = String(state.aiServerUrl || '').trim().replace(/\/+$/, '');
+          return base ? `${base}${path}` : path;
         }
 
         function persistTrades() {
@@ -2523,7 +2572,7 @@ function doPost(e) {
           renderAiEvalPanel();
 
           try {
-            const res = await fetch('/api/ai/evaluate', {
+            const res = await fetch(getAiEndpoint('/api/ai/evaluate'), {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
@@ -2556,7 +2605,7 @@ function doPost(e) {
             const contentType = res.headers.get('content-type') || '';
             if (!contentType.includes('application/json')) {
               throw new Error(
-                'Endpoint AI (/api/ai/evaluate) tidak tersedia pada hosting statis ini. Rekapan statistik lokal di sebelah kiri tetap aktif.'
+                'Endpoint AI (/api/ai/evaluate) belum terhubung. Jika menggunakan GitHub Pages, isi URL Server AI (Render) di menu Pengaturan.'
               );
             }
             const data = await res.json();
@@ -2594,7 +2643,6 @@ function doPost(e) {
         function renderAiChat() {
           const historyEl = document.getElementById('ai-chat-history');
           const clearBtn = document.getElementById('ai-clear-chat-btn');
-          const errorEl = document.getElementById('ai-ask-error');
           const submitBtn = document.getElementById('ai-ask-submit-btn');
 
           submitBtn.disabled = state.aiAskLoading;
@@ -2612,17 +2660,15 @@ function doPost(e) {
               if (msg.role === 'user') {
                 return `
                   <div class="flex justify-end">
-                    <div class="max-w-[85%] px-3.5 py-2.5 rounded-xl bg-cyan-500/15 border border-cyan-500/30 text-xs sm:text-sm text-cyan-100 whitespace-pre-line">
-                      ${escapeHtml(msg.text)}
-                    </div>
+                    <div class="max-w-[85%] px-3.5 py-2.5 rounded-xl bg-cyan-500/15 border border-cyan-500/30 text-xs sm:text-sm text-cyan-100 whitespace-pre-line">${escapeHtml(msg.text)}</div>
                   </div>
                 `;
               }
               return `
                 <div class="flex justify-start">
-                  <div class="max-w-[92%] px-3.5 py-2.5 rounded-xl bg-[#090d14] border border-slate-800 text-xs sm:text-sm text-slate-200 leading-relaxed whitespace-pre-line">
+                  <div class="max-w-[92%] px-3.5 py-2.5 rounded-xl bg-[#090d14] border border-slate-800 text-xs sm:text-sm text-slate-200 leading-relaxed">
                     <p class="text-[11px] font-semibold text-cyan-400 mb-1">SuryaBaffet AI</p>
-                    ${escapeHtml(msg.text)}
+                    <div class="whitespace-pre-line">${escapeHtml(msg.text)}</div>
                   </div>
                 </div>
               `;
@@ -2641,7 +2687,6 @@ function doPost(e) {
 
           historyEl.innerHTML = bubbles + loadingHtml;
           historyEl.scrollTop = historyEl.scrollHeight;
-          errorEl.classList.add('hidden');
         }
 
         async function askAiQuestion(rawQuestion) {
@@ -2661,7 +2706,7 @@ function doPost(e) {
             .map((e) => `${toWitaParts(e.utc).header} ${toWitaParts(e.utc).time} ${e.currency} ${e.name} (Fcst: ${e.forecast})`);
 
           try {
-            const res = await fetch('/api/ai/ask', {
+            const res = await fetch(getAiEndpoint('/api/ai/ask'), {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
@@ -2691,7 +2736,7 @@ function doPost(e) {
             const contentType = res.headers.get('content-type') || '';
             if (!contentType.includes('application/json')) {
               throw new Error(
-                'Layanan AI (/api/ai/ask) membutuhkan server backend aktif dan tidak tersedia pada hosting statis.'
+                'Layanan Tanya AI belum terhubung. Karena dibuka dari GitHub Pages (hosting statis), buka tab Pengaturan → Server AI lalu isi URL backend Render Anda.'
               );
             }
             const data = await res.json();
@@ -3284,6 +3329,14 @@ function doPost(e) {
           document.getElementById('sheets-sync-status').textContent = state.sheetsUrl
             ? 'Status: URL Google Apps Script tersimpan (siap sinkronisasi manual).'
             : 'Status: Mode penyimpanan lokal aktif (localStorage).';
+
+          document.getElementById('ai-server-url-input').value = state.aiServerUrl;
+          const isStaticGithub = window.location.hostname.endsWith('github.io');
+          document.getElementById('ai-server-status').textContent = state.aiServerUrl
+            ? `Status: Terhubung ke server AI ${state.aiServerUrl}`
+            : isStaticGithub
+            ? 'Status: Belum ada URL Server AI. Isi URL Render Anda agar AI aktif di GitHub Pages.'
+            : 'Status: Menggunakan server bawaan (same-origin /api/ai/*).';
         }
 
         function renderQuote() {
@@ -3971,6 +4024,43 @@ function doPost(e) {
           });
           document.getElementById('push-sheets-btn').addEventListener('click', pushToGoogleSheets);
           document.getElementById('pull-sheets-btn').addEventListener('click', pullFromGoogleSheets);
+
+          // Settings: AI Backend Server URL (for GitHub Pages)
+          document.getElementById('save-ai-url-btn').addEventListener('click', () => {
+            const raw = document.getElementById('ai-server-url-input').value.trim().replace(/\/+$/, '');
+            state.aiServerUrl = raw;
+            safeStorage.set(STORAGE_KEYS.AI_SERVER_URL, raw);
+            state.lastEvalHash = '';
+            renderSettings();
+            renderDashboard();
+            showToast(
+              raw ? 'URL Server AI disimpan.' : 'URL Server AI dikosongkan (mode bawaan).',
+              'success'
+            );
+          });
+
+          document.getElementById('test-ai-url-btn').addEventListener('click', async () => {
+            const raw = document.getElementById('ai-server-url-input').value.trim().replace(/\/+$/, '');
+            state.aiServerUrl = raw;
+            safeStorage.set(STORAGE_KEYS.AI_SERVER_URL, raw);
+            const statusEl = document.getElementById('ai-server-status');
+            statusEl.textContent = 'Status: Menguji koneksi ke server AI...';
+            try {
+              const res = await fetch(getAiEndpoint('/api/ai/health'));
+              const data = await res.json();
+              if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+              if (data.ok) {
+                statusEl.textContent = `Status: Koneksi berhasil! Server AI aktif (${data.model}).`;
+                showToast('Server AI terhubung dan siap digunakan.', 'success');
+              } else {
+                statusEl.textContent = 'Status: Server merespons, tetapi GEMINI_API_KEY di server belum diisi.';
+                showToast('Server terhubung, tetapi GEMINI_API_KEY di server belum diisi.', 'warn');
+              }
+            } catch (err) {
+              statusEl.textContent = `Status: Gagal terhubung ke server AI (${err instanceof Error ? err.message : String(err)}).`;
+              showToast('Gagal terhubung ke Server AI. Periksa URL atau tunggu Render bangun.', 'error');
+            }
+          });
 
           document.getElementById('clear-all-data-btn').addEventListener('click', () => {
             requestConfirm(

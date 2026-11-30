@@ -1,0 +1,217 @@
+import express from 'express';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { GoogleGenAI, Type } from '@google/genai';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = Number(process.env.PORT) || 3000;
+const MODEL_NAME = 'gemini-4-hydrogen';
+
+function createAiClient() {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    return null;
+  }
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+}
+
+function getErrorStatus(error: unknown): { status: number; message: string } {
+  const msg = error instanceof Error ? error.message : String(error);
+  const lower = msg.toLowerCase();
+  if (lower.includes('api_key') || lower.includes('permission_denied') || lower.includes('403')) {
+    return {
+      status: 403,
+      message: 'API key Gemini belum tersedia atau tidak valid. Periksa panel Settings > Secrets.',
+    };
+  }
+  if (lower.includes('503') || lower.includes('unavailable') || lower.includes('high demand')) {
+    return {
+      status: 503,
+      message: 'Server Gemini AI sedang mengalami lonjakan trafik sementara (503). Silakan klik ulang beberapa detik lagi.',
+    };
+  }
+  if (lower.includes('429') || lower.includes('resource_exhausted')) {
+    return {
+      status: 429,
+      message: 'Kuota permintaan AI sedang penuh (429). Coba beberapa saat lagi.',
+    };
+  }
+  if (lower.includes('404') || lower.includes('not_found')) {
+    return {
+      status: 404,
+      message: `Model AI (${MODEL_NAME}) tidak ditemukan.`,
+    };
+  }
+  return { status: 500, message: msg || 'Terjadi kesalahan saat menghubungi layanan Gemini AI.' };
+}
+
+async function generateWithRetry(
+  ai: GoogleGenAI,
+  params: Parameters<GoogleGenAI['models']['generateContent']>[0]
+) {
+  try {
+    return await ai.models.generateContent(params);
+  } catch (err) {
+    const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+    if (msg.includes('503') || msg.includes('unavailable') || msg.includes('high demand')) {
+      await new Promise((r) => setTimeout(r, 1200));
+      return await ai.models.generateContent(params);
+    }
+    throw err;
+  }
+}
+
+async function startServer() {
+  const app = express();
+  app.use(express.json({ limit: '1mb' }));
+
+  app.post('/api/ai/ask', async (req, res) => {
+    try {
+      const ai = createAiClient();
+      if (!ai) {
+        return res.status(503).json({
+          error: 'GEMINI_API_KEY belum dikonfigurasi di server. Periksa panel Settings > Secrets.',
+        });
+      }
+
+      const question = typeof req.body?.question === 'string' ? req.body.question.trim() : '';
+      if (!question) {
+        return res.status(400).json({ error: 'Pertanyaan tidak boleh kosong.' });
+      }
+      if (question.length > 2000) {
+        return res.status(400).json({ error: 'Pertanyaan terlalu panjang (maksimal 2000 karakter).' });
+      }
+
+      const context = req.body?.context ?? {};
+      const systemInstruction =
+        'Anda adalah analis makroekonomi dan mentor disiplin trading profesional untuk platform SuryaBaffet.id. ' +
+        'Jawablah selalu dalam Bahasa Indonesia yang jelas, objektif, ringkas, dan terstruktur. ' +
+        'Gunakan konteks data jurnal trader (jika tersedia) serta fakta makroekonomi 30 November 2026 (XAUUSD ~$3,635, DXY ~104.44, US10Y ~4.94%, BTC ~$59,890, IHSG 5,394.30, USD/IDR ~Rp18.385, serta pekan data NFP & FOMC Desember). ' +
+        'Sertakan pengingat manajemen risiko bila relevan dan jangan menjanjikan profit pasti.';
+
+      const prompt = [
+        `Pertanyaan pengguna: ${question}`,
+        context && Object.keys(context).length > 0
+          ? `Konteks akun & pasar saat ini: ${JSON.stringify(context)}`
+          : '',
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+
+      const response = await generateWithRetry(ai, {
+        model: MODEL_NAME,
+        contents: prompt,
+        config: {
+          systemInstruction,
+        },
+      });
+
+      return res.json({ answer: response.text ?? 'Tidak ada jawaban dari AI.' });
+    } catch (error) {
+      const { status, message } = getErrorStatus(error);
+      return res.status(status).json({ error: message });
+    }
+  });
+
+  app.post('/api/ai/evaluate', async (req, res) => {
+    try {
+      const ai = createAiClient();
+      if (!ai) {
+        return res.status(503).json({
+          error: 'GEMINI_API_KEY belum dikonfigurasi di server. Periksa panel Settings > Secrets.',
+        });
+      }
+
+      const trades = Array.isArray(req.body?.trades) ? req.body.trades : [];
+      const kpis = req.body?.kpis ?? {};
+
+      if (trades.length === 0) {
+        return res.status(400).json({ error: 'Belum ada data jurnal untuk dievaluasi.' });
+      }
+
+      const trimmedTrades = trades.slice(-40);
+      const systemInstruction =
+        'Anda adalah pelatih psikologi dan manajemen risiko trading profesional di SuryaBaffet.id. ' +
+        'Evaluasi data jurnal trading dan KPI berikut secara jujur, tajam, dan praktis dalam Bahasa Indonesia. ' +
+        'Identifikasi pola kemenangan, kebocoran risiko (overtrading, R:R buruk, emosi seperti FOMO/Revenge), dan berikan langkah perbaikan konkret.';
+
+      const response = await generateWithRetry(ai, {
+        model: MODEL_NAME,
+        contents: `Analisis KPI dan riwayat transaksi berikut:\nKPI: ${JSON.stringify(kpis)}\nTransaksi terbaru (maks 40): ${JSON.stringify(trimmedTrades)}`,
+        config: {
+          systemInstruction,
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            required: ['ringkasan', 'kekuatan', 'kelemahan', 'saranAksi', 'fokusPsikologi'],
+            properties: {
+              ringkasan: {
+                type: Type.STRING,
+                description: 'Ringkasan evaluasi performa trading dalam 2 kalimat.',
+              },
+              kekuatan: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+                description: '2-3 poin kekuatan utama dari jurnal.',
+              },
+              kelemahan: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+                description: '2-3 poin kelemahan atau kebocoran risiko.',
+              },
+              saranAksi: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+                description: '3 langkah perbaikan konkret untuk trade berikutnya.',
+              },
+              fokusPsikologi: {
+                type: Type.STRING,
+                description: '1 saran singkat terkait kontrol emosi dan disiplin eksekusi.',
+              },
+            },
+          },
+        },
+      });
+
+      const raw = (response.text ?? '{}').trim();
+      const parsed = JSON.parse(raw);
+      return res.json(parsed);
+    } catch (error) {
+      const { status, message } = getErrorStatus(error);
+      return res.status(status).json({ error: message });
+    }
+  });
+
+  if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true, hmr: false },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distPath = path.join(__dirname, 'dist');
+    app.use(express.static(distPath));
+    app.get('/{*splat}', (_req, res) => {
+      res.sendFile(path.join(distPath, 'index.html'));
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`SuryaBaffet.id server listening on http://0.0.0.0:${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+});
